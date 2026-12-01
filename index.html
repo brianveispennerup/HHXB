@@ -574,7 +574,19 @@ a { text-decoration: none; color: inherit; }
 
 
 
+
+
+
+
+
+
+
+
+
+
 /* SCAFFOLD-THEME-CSS-START */
+:root{--surface:#e6cac7;--accent:#dbceba;}
+body{background-image:url('https://brianveispennerup.github.io/HHXB/christmas_background.jpg');background-size:cover;background-attachment:fixed;background-position:center}
 .theme-particle-overlay{position:fixed;inset:0;pointer-events:none;z-index:9999;overflow:hidden}
 .theme-particle{position:absolute;top:-10px;animation:themeParticleFall linear infinite;will-change:transform}
 @keyframes themeParticleFall{to{transform:translateY(110vh) translateX(var(--tp-drift,0))}}
@@ -11215,7 +11227,7 @@ function owCheck(id, answer) {
 // SCAFFOLD-THEME-JS-START
 var SITE_THEME = "custom_1796119252368";
 var medaljer = {"1":"🎄","2":"🦌","3":"🎅"};
-var CUSTOM_THEMES = {"custom_1791272872388":{"navn":"Efterår","bgImage":"https://brianveispennerup.github.io/HHXB/autumn_background.jpg","particle":"🍂","cssVars":{"--surface":"#ffd4a3","--accent":"#d58310"},"medaljer":{"1":"🍂","2":"🥧","3":"☕"}},"custom_1796119252368":{"navn":"Jul","bgImage":"","particle":"❄️","cssVars":{},"medaljer":{"1":"🎄","2":"🦌","3":"🎅"}}};
+var CUSTOM_THEMES = {"custom_1791272872388":{"navn":"Efterår","bgImage":"https://brianveispennerup.github.io/HHXB/autumn_background.jpg","particle":"🍂","cssVars":{"--surface":"#ffd4a3","--accent":"#d58310"},"medaljer":{"1":"🍂","2":"🥧","3":"☕"}},"custom_1796119252368":{"navn":"Jul","bgImage":"https://brianveispennerup.github.io/HHXB/christmas_background.jpg","particle":"❄️","cssVars":{"--surface":"#e6cac7","--accent":"#dbceba"},"medaljer":{"1":"🎄","2":"🦌","3":"🎅"}}};
 var THEME_PARTICLE = "❄️";
 function initThemeParticles() {
   if (document.querySelector('.theme-particle-overlay')) return;
@@ -11238,6 +11250,26 @@ function initThemeParticles() {
 }
 document.addEventListener('DOMContentLoaded', initThemeParticles);
 // SCAFFOLD-THEME-JS-END
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
