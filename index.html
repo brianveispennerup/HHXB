@@ -14949,6 +14949,8 @@ function quizRetry213() {
     return { titel: titel, blocks: blocks, excel: isExcel };
   }
 
+  var NOTER_FIDS = { f3: true }; // hæfter hvor opgaverne står på venstre side og højre side er blank (noter)
+
   function findFormelsamling(fid) {
     var s = document.querySelector('script[data-formelsamling="' + fid + '"]');
     return s ? s.textContent : null;
@@ -14960,7 +14962,7 @@ function quizRetry213() {
     var h1 = page.querySelector('h1');
     var full = h1 ? h1.textContent.trim() : fid;
     var sp = full.split(/\s+[–-]\s+/);
-    var model = { id: fid, forl: sp.length > 1 ? sp[0] : fid.toUpperCase(), navn: sp.length > 1 ? sp.slice(1).join(' – ') : full, kapitler: [], bilag: null };
+    var model = { id: fid, forl: sp.length > 1 ? sp[0] : fid.toUpperCase(), navn: sp.length > 1 ? sp.slice(1).join(' – ') : full, kapitler: [], mindstekrav: null, bilag: null, noter: !!NOTER_FIDS[fid] };
     var kap = null;
     Array.prototype.forEach.call(page.children, function (el) {
       if (el.classList.contains('section-label')) { kap = { titel: el.textContent.trim(), emner: [] }; model.kapitler.push(kap); return; }
@@ -14987,6 +14989,8 @@ function quizRetry213() {
     model.kapitler = model.kapitler.filter(function (k) { return k.emner.length; });
     var md = findFormelsamling(fid);
     if (md && md.trim()) model.bilag = parseBilag(md);
+    var ms = document.querySelector('script[data-mindstekrav="' + fid + '"]');
+    if (ms && ms.textContent.trim()) model.mindstekrav = parseMindstekrav(ms.textContent);
     return model;
   }
 
@@ -14996,13 +15000,14 @@ function quizRetry213() {
     return s.replace(/\$\$([^$]+)\$\$/g, '$$$$$1$$$$').replace(/(^|[^$\\])\$([^$]+)\$/g, function (m, a, b) { return a + '\\(' + b + '\\)'; });
   }
   function parseBilag(md) {
-    var lines = md.replace(/\r/g, '').split('\n'), titel = 'Bilag: Formelsamling', blocks = [], i = 0, para = [];
+    var lines = md.replace(/\r/g, '').split('\n'), titel = 'Bilag: Formelsamling', blocks = [], i = 0, para = [], nummer = false;
     function flushPara() {
       if (para.length) { blocks.push({ t: 'p', s: mdInline(para.join(' ')) }); para = []; }
     }
     while (i < lines.length) {
       var l = lines[i].trim();
       if (!l) { flushPara(); i++; continue; }
+      if (l === '@nummerer') { nummer = true; i++; continue; }
       var h = l.match(/^(#{1,6})\s+(.*)$/);
       if (h) {
         flushPara();
@@ -15040,6 +15045,61 @@ function quizRetry213() {
       para.push(l); i++;
     }
     flushPara();
+    if (nummer) numberFormulas(blocks);
+    return { titel: titel, blocks: blocks, nummer: nummer };
+  }
+
+  // Fortløbende formelnumre: tabelrækker med en ligning/ulighed, visningsformler (dog ikke i eksempel-kasser)
+  function numberFormulas(blocks) {
+    var n = 0;
+    blocks.forEach(function (b) {
+      if (b.t === 'table') {
+        b.nums = b.rows.map(function (r, ri) {
+          if (ri === 0) return 'Nr.';
+          var m = (r[1] || '').match(/\\\(([\s\S]*?)\\\)/g) || [];
+          return m.some(function (x) { return /[=<>]/.test(x); }) ? '(' + (++n) + ')' : '';
+        });
+      } else if (b.t === 'box') {
+        if (!/^Eksempel/i.test(b.title)) b.items.forEach(function (it) { if (it.t === 'disp') it.n = ++n; });
+      } else if (b.t === 'disp') b.n = ++n;
+    });
+  }
+
+  // Mindstekrav (kun i hæftet): markdown med **Opgave n**-overskrifter, tekstlinjer, tabeller, `@grid B H` (ternet felt), `![alt](url)` og `! tekst _ tekst _` (svarfelter)
+  function parseMindstekrav(md) {
+    var lines = md.replace(/\r/g, '').split('\n'), titel = 'Mindstekrav', blocks = [], i = 0, grp = null, newPage = false;
+    while (i < lines.length) {
+      var l = lines[i].trim();
+      if (l.charAt(0) !== '!' || l.charAt(1) === '[') grp = null;
+      if (!l) { i++; continue; }
+      var h1 = l.match(/^#\s+(.*)$/);
+      if (h1) { titel = h1[1].trim(); i++; continue; }
+      var sb = l.match(/^\*\*(Opgave[^*]*)\*\*$/);
+      if (sb) { blocks.push({ t: 'sub', s: sb[1], pb: newPage }); newPage = false; i++; continue; }
+      if (l === '@side') { newPage = true; i++; continue; }
+      var g = l.match(/^@grid\s+(\d+)\s+(\d+)$/);
+      if (g) { blocks.push({ t: 'tegn', id: '', bg: null, cw: +g[1], ch: +g[2] }); i++; continue; }
+      var im = l.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+      if (im) { blocks.push({ t: 'img', src: im[2], attrW: 480, attrH: 0, alt: im[1] }); i++; continue; }
+      if (l.charAt(0) === '!') {
+        if (!grp) { grp = { t: 'fields', items: [] }; blocks.push(grp); }
+        var parts = [];
+        mdInline(l.slice(1).trim()).split(/_{3,}/).forEach(function (tx, ix, a) { if (tx) parts.push({ k: 't', v: tx }); if (ix < a.length - 1) parts.push({ k: 'b' }); });
+        grp.items.push({ t: 'field', parts: parts });
+        i++; continue;
+      }
+      if (l.charAt(0) === '|') {
+        var rows = [];
+        while (i < lines.length && lines[i].trim().charAt(0) === '|') {
+          var row = lines[i].trim();
+          if (!/^\|[\s:|-]+\|?$/.test(row)) rows.push(row.replace(/^\||\|$/g, '').split('|').map(function (c) { return mdInline(c.trim()); }));
+          i++;
+        }
+        blocks.push({ t: 'table', rows: rows, input: false, data: true, wide: true });
+        continue;
+      }
+      blocks.push({ t: 'p', s: mdInline(l) }); i++;
+    }
     return { titel: titel, blocks: blocks };
   }
 
@@ -15236,6 +15296,8 @@ function quizRetry213() {
     return { r: n };
   };
   function texToOmml(tex) {
+    var iv = tex.match(/^([\[\]])([^;\[\]]*);([^;\[\]]*)([\[\]])$/); // interval ]a;b] – Word ville ellers tolke ] som tegn uden par
+    if (iv) return '<m:d><m:dPr><m:begChr m:val="' + iv[1] + '"/><m:sepChr m:val=";"/><m:endChr m:val="' + iv[4] + '"/>' + '</m:dPr><m:e>' + texToOmml(iv[2]) + '</m:e><m:e>' + texToOmml(iv[3]) + '</m:e></m:d>';
     var p = new TexParser(tex);
     var out = p.seq(false);
     return out;
@@ -15285,6 +15347,7 @@ function quizRetry213() {
 
   function eachBlock(model, fn) {
     model.kapitler.forEach(function (k) { k.emner.forEach(function (e) { e.niveauer.forEach(function (n) { n.opgaver.forEach(function (o) { o.blocks.forEach(function (b) { fn(b, o); }); }); }); }); });
+    if (model.mindstekrav) model.mindstekrav.blocks.forEach(function (b) { fn(b, null); });
     if (model.bilag) model.bilag.blocks.forEach(function (b) { fn(b, null); });
   }
 
@@ -15404,10 +15467,10 @@ function quizRetry213() {
     var self = this, kn = next && /^(table|fields|tegn|img|opt|disp|cases)$/.test(next.t);
     switch (b.t) {
       case 'p': return para(inlineXml(b.s), { keepNext: kn, after: 80 });
-      case 'sub': return para(inlineXml(b.s, { b: true }), { keepNext: true, before: 140, after: 60 });
+      case 'sub': return para(inlineXml(b.s, { b: true }), { keepNext: true, before: 140, after: 60, pageBreak: !!b.pb });
       case 'h': return para(inlineXml(b.s, { b: true, color: '2F5496', sz: 26 }), { keepNext: true, before: 160, after: 80 });
       case 'note': return para(inlineXml(b.s, { i: true, color: GREY }), { after: 80 });
-      case 'disp': return '<w:p><w:pPr><w:keepNext/><w:jc w:val="center"/></w:pPr><m:oMathPara><m:oMath>' + texToOmml(b.tex) + '</m:oMath></m:oMathPara></w:p>';
+      case 'disp': return b.n ? self.eqNumXml(b.tex, b.n, TEXT_W - 200, true) : '<w:p><w:pPr><w:keepNext/><w:jc w:val="center"/></w:pPr><m:oMathPara><m:oMath>' + texToOmml(b.tex) + '</m:oMath></m:oMathPara></w:p>';
       case 'img': {
         var sz = imgSize(b);
         return para(self.image(b.data, sz[0], sz[1], b.alt || 'Figur'), { jc: 'center', before: 40, after: 80, keepLines: true });
@@ -15460,24 +15523,35 @@ function quizRetry213() {
       wanted.push(b.bilag ? (c === 0 ? 2300 : 7300) : Math.min(5000, mx * 115 + 300));
     }
     var tot = wanted.reduce(function (a, v) { return a + v; }, 0), widths = wanted.slice();
-    if (b.bilag) widths = [2300, TEXT_W - 2300 - 200];
+    if (b.bilag) widths = b.nums ? [2300, TEXT_W - 2300 - 200 - 900, 900] : [2300, TEXT_W - 2300 - 200];
+    else if (b.wide) widths = wanted.map(function () { return Math.floor((TEXT_W - 200) / cols); });
     else if (tot > TEXT_W - 200) widths = wanted.map(function (w) { return Math.floor(w * (TEXT_W - 200) / tot); });
+    if (b.nums) cols = 3;
     var rows = b.rows.map(function (r, ri) {
       var cells = '';
       for (var c = 0; c < cols; c++) {
-        var t = r[c] || '';
-        cells += cellXml(para(inlineXml(t, { b: b.bilag && ri === 0 || (b.bilag && c === 0) }), { keepNext: ri < b.rows.length - 1, after: 0 }), widths[c], { valign: 'center' });
+        var t = b.nums && c === 2 ? b.nums[ri] : (r[c] || '');
+        cells += cellXml(para(inlineXml(t, { b: b.bilag && ri === 0 || (b.bilag && c === 0) }), { keepNext: ri < b.rows.length - 1, after: 0, jc: b.nums && c === 2 ? 'center' : undefined }), widths[c], { valign: 'center' });
       }
       return trXml(cells, { h: 480 });
     }).join('');
     return tblXml(rows, widths) + para('', { after: 60, line: 20 });
   };
 
+  DocxBuilder.prototype.eqNumXml = function (tex, n, w, keep) { // visningsformel med nummer til højre (borderløs tabel: formel | (n))
+    var nw = 800, fw = w - 2 * nw;
+    var f = '<w:p><w:pPr>' + (keep ? '<w:keepNext/>' : '') + '<w:spacing w:before="40" w:after="40"/><w:jc w:val="center"/></w:pPr><m:oMathPara><m:oMath>' + texToOmml(tex) + '</m:oMath></m:oMathPara></w:p>';
+    var row = trXml(cellXml(para('', { after: 0 }), nw) + cellXml(f, fw, { valign: 'center' }) + cellXml(para(wr('(' + n + ')'), { jc: 'right', after: 0 }), nw, { valign: 'center' }), {});
+    return tblXml(row, [nw, fw, nw], { noBorders: true, left: true }) + para('', { after: 0, line: 20 });
+  };
+
   DocxBuilder.prototype.boxXml = function (b) { // én kasse (ramme) med titel, tekst og formler
+    var self = this;
     var inner = para(inlineXml(b.title, { b: true }), { keepNext: true, after: 60 });
     b.items.forEach(function (it, ix) {
       var last = ix === b.items.length - 1;
-      if (it.t === 'disp') inner += '<w:p><w:pPr>' + (last ? '' : '<w:keepNext/>') + '<w:spacing w:before="40" w:after="40"/><w:jc w:val="center"/></w:pPr><m:oMathPara><m:oMath>' + texToOmml(it.tex) + '</m:oMath></m:oMathPara></w:p>';
+      if (it.t === 'disp' && it.n) inner += self.eqNumXml(it.tex, it.n, TEXT_W - 200 - 200, !last);
+      else if (it.t === 'disp') inner += '<w:p><w:pPr>' + (last ? '' : '<w:keepNext/>') + '<w:spacing w:before="40" w:after="40"/><w:jc w:val="center"/></w:pPr><m:oMathPara><m:oMath>' + texToOmml(it.tex) + '</m:oMath></m:oMathPara></w:p>';
       else inner += para(inlineXml(it.s), { keepNext: !last, after: 60 });
     });
     var w = TEXT_W - 200;
@@ -15521,6 +15595,11 @@ function quizRetry213() {
         });
       });
     });
+    if (this.m.mindstekrav) {
+      xml += this.heading(1, this.m.mindstekrav.titel, true, true);
+      this.toc[this.toc.length - 1].box = false;
+      xml += blocks(this.m.mindstekrav.blocks);
+    }
     if (this.m.bilag) {
       xml += this.heading(1, this.m.bilag.titel, true, true);
       this.toc[this.toc.length - 1].box = false;
@@ -15554,7 +15633,7 @@ function quizRetry213() {
       return trXml(cellXml(first, W[0], { borders: NB, valign: 'center' }) + cellXml(txt, W[1], { borders: NB, valign: 'center' }) + cellXml(pg, W[2], { borders: NB, valign: 'center' }), { h: t.box ? 720 : 0 });
     }).join('');
     var tbl = '<w:tbl><w:tblPr><w:tblW w:w="' + (W[0] + W[1] + W[2]) + '" w:type="dxa"/>' + NOBORD + '<w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>' + W.map(function (w) { return '<w:gridCol w:w="' + w + '"/>'; }).join('') + '</w:tblGrid>' + head + rows + '</w:tbl>';
-    return para(wr('Indhold', { b: true, sz: 48, color: NAVY }), { border: true, after: 280 }) + tbl + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+    return para(wr('Indhold', { b: true, sz: 48, color: NAVY }), { border: true, after: 280 }) + tbl + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' + (this.m.noter ? '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' : '');
   };
 
   var STYLES = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
@@ -15607,10 +15686,10 @@ function quizRetry213() {
     var kn = next && /^(table|fields|tegn|img|opt|disp|cases)$/.test(next.t) ? ' class="kn"' : '';
     switch (b.t) {
       case 'p': return '<p' + kn + '>' + inlineHtml(b.s) + '</p>';
-      case 'sub': return '<div class="sub">' + inlineHtml(b.s) + '</div>';
+      case 'sub': return '<div class="sub' + (b.pb ? ' pb' : '') + '">' + inlineHtml(b.s) + '</div>';
       case 'h': return '<h4>' + inlineHtml(b.s) + '</h4>';
       case 'note': return '<p class="note">' + inlineHtml(b.s) + '</p>';
-      case 'disp': return '<div class="disp kn">' + mathHtml(b.tex, true) + '</div>';
+      case 'disp': return '<div class="disp kn' + (b.n ? ' eq' : '') + '">' + mathHtml(b.tex, true) + (b.n ? '<span class="eqn">(' + b.n + ')</span>' : '') + '</div>';
       case 'img': {
         var st = b.attrH ? ' style="height:' + b.attrH * 0.75 + 'pt"' : (b.data && b.data.w * 0.75 < 460 ? ' style="width:' + (b.attrW || b.data.w) * 0.75 + 'pt"' : '');
         return '<div class="fig"><img src="' + b.data.url + '"' + st + ' alt="' + hx(b.alt || 'Figur') + '"></div>';
@@ -15621,11 +15700,11 @@ function quizRetry213() {
       }
       case 'tegn': return '<div class="fig"><img class="tegn" src="' + b.data.url + '" alt="Koordinatsystem"></div>';
       case 'box': return '<div class="box"><div class="bt">' + inlineHtml(b.title) + '</div>' + b.items.map(function (it) {
-        return it.t === 'disp' ? '<div class="disp">' + mathHtml(it.tex, true) + '</div>' : '<p>' + inlineHtml(it.s) + '</p>';
+        return it.t === 'disp' ? '<div class="disp' + (it.n ? ' eq' : '') + '">' + mathHtml(it.tex, true) + (it.n ? '<span class="eqn">(' + it.n + ')</span>' : '') + '</div>' : '<p>' + inlineHtml(it.s) + '</p>';
       }).join('') + '</div>';
       case 'table': {
-        return '<table class="dt' + (b.bilag ? ' bilag' : '') + '">' + b.rows.map(function (r, ri) {
-          return '<tr>' + r.map(function (c, ci) { return (b.bilag && (ri === 0 || ci === 0) ? '<th>' : '<td>') + inlineHtml(c) + (b.bilag && (ri === 0 || ci === 0) ? '</th>' : '</td>'); }).join('') + '</tr>';
+        return '<table class="dt' + (b.bilag ? ' bilag' : '') + (b.wide ? ' wide' : '') + '">' + b.rows.map(function (r, ri) {
+          return '<tr>' + r.map(function (c, ci) { return (b.bilag && (ri === 0 || ci === 0) ? '<th>' : '<td>') + inlineHtml(c) + (b.bilag && (ri === 0 || ci === 0) ? '</th>' : '</td>'); }).join('') + (b.nums ? (ri === 0 ? '<th class="nr">' : '<td class="nr">') + hx(b.nums[ri]) + (ri === 0 ? '</th>' : '</td>') : '') + '</tr>';
         }).join('') + '</table>';
       }
       case 'cases': {
@@ -15655,11 +15734,35 @@ function quizRetry213() {
     'h1.kap{font-size:18pt;color:#1e3a5f;margin:12pt 0 5pt;break-after:avoid}h2.emne{font-size:15pt;color:#1e3a5f;margin:10pt 0 4pt;break-after:avoid}h3.niv{font-size:12.5pt;color:#1e3a5f;margin:8pt 0 3pt;break-after:avoid}h4{font-size:13pt;color:#2f5496;margin:8pt 0 4pt;break-after:avoid}' +
     '.kn{break-after:avoid}.ot{font-weight:700;margin:8pt 0 3pt;break-after:avoid}p{margin:0 0 4pt}.note{font-style:italic;color:#6b7280}.disp{text-align:center;margin:3pt 0}' +
     '.fig{text-align:center;margin:4pt 0 6pt;break-inside:avoid}.fig img{max-width:13cm;max-height:11cm}.fig img.tegn{width:12cm;max-width:100%;max-height:none}' +
-    'table.dt{border-collapse:collapse;margin:3pt auto 6pt;break-inside:avoid}table.dt td,table.dt th{border:1px solid #444;padding:3pt 7pt;min-height:.85cm;height:.85cm;text-align:left;font-weight:400}table.dt th{font-weight:700}table.dt.bilag{width:100%}table.dt.bilag td,table.dt.bilag th{vertical-align:middle}table.dt.bilag th:first-child{width:4cm}' +
+    'table.dt{border-collapse:collapse;margin:3pt auto 6pt;break-inside:avoid}table.dt td,table.dt th{border:1px solid #444;padding:3pt 7pt;min-height:.85cm;height:.85cm;text-align:left;font-weight:400}table.dt th{font-weight:700}table.dt.bilag,table.dt.wide{width:100%}table.dt.bilag td,table.dt.bilag th{vertical-align:middle}table.dt.bilag th:first-child{width:4cm}table.dt.bilag .nr{width:1.5cm;text-align:center}.disp.eq{position:relative}.eqn{position:absolute;right:.2cm;top:50%;transform:translateY(-50%);color:#444}' +
     '.fields{display:grid;column-gap:.4cm;margin:3pt 0 6pt;break-inside:avoid}.f{padding:3pt 0 8pt;line-height:1.7}.u{display:inline-block;width:3cm;border-bottom:1px solid #444;margin:0 3pt;height:.9em}.u.end{width:6cm}.sub{font-weight:700;margin:7pt 0 3pt;break-after:avoid}.cs{border-collapse:collapse;margin:4pt 0 8pt;break-inside:avoid}.cs td{padding:3pt 10pt;vertical-align:middle}.cs td.cl{font-weight:700;text-align:right}.cs td.cb2{font-weight:300;padding:0 4pt;line-height:1}.opt .cb{display:inline-block;width:.38cm;height:.38cm;border:1px solid #444;flex:none}' +
     '.box{border:1px solid #444;border-left:4px solid #2F5496;background:#f5f7fa;padding:5pt 9pt;margin:5pt 0 8pt;break-inside:avoid}.box .bt{font-weight:700;margin-bottom:3pt}.box p{margin:0 0 3pt}.box .disp{margin:2pt 0}' +
     '.tegnboks{height:7cm;border:1px solid #888;margin:4pt 0 8pt;break-inside:avoid}.opt{display:flex;align-items:center;gap:8pt;margin:2pt 0;break-inside:avoid}.katex{font-size:1.05em}.katex-display{margin:0}' +
-    '.bilagsektion{break-before:page}.bar{position:fixed;top:8px;right:8px;z-index:9;background:#1e3a5f;color:#fff;padding:8px 14px;border-radius:8px;font:14px sans-serif;cursor:pointer;border:0}@media print{.bar{display:none}}';
+    '.sub.pb{break-before:page}.bilagsektion{break-before:page}.bar{position:fixed;top:8px;right:8px;z-index:9;background:#1e3a5f;color:#fff;padding:8px 14px;border-radius:8px;font:14px sans-serif;cursor:pointer;border:0}@media print{.bar{display:none}}';
+
+  // Kører i hæfte-vinduet efter Paged.js: første opgaveside på side 4 (venstre), blank side efter hver opgaveside (noter)
+  function notesLayout() {
+    var pages = Array.prototype.slice.call(document.querySelectorAll('.pagedjs_page'));
+    function pageOf(sel) { for (var i = 0; i < pages.length; i++) if (pages[i].querySelector(sel)) return i; return -1; }
+    function blankLike(src) {
+      var b = src.cloneNode(true);
+      Array.prototype.forEach.call(b.querySelectorAll('.pagedjs_page_content'), function (c) { c.innerHTML = ''; });
+      Array.prototype.forEach.call(b.querySelectorAll('[id]'), function (e) { e.removeAttribute('id'); });
+      b.classList.add('notesblank');
+      return b;
+    }
+    var first = pageOf('h1.kap'), end = pageOf('.formsek');
+    if (first < 0) return;
+    if (end < 0) end = pages.length;
+    for (var i = end - 1; i >= first; i--) pages[i].parentNode.insertBefore(blankLike(pages[i]), pages[i].nextSibling);
+    if (first % 2 === 0) pages[first].parentNode.insertBefore(blankLike(pages[first]), pages[first]); // første opgaveside får lige sidetal (venstre side)
+    var all = Array.prototype.slice.call(document.querySelectorAll('.pagedjs_page'));
+    Array.prototype.forEach.call(document.querySelectorAll('.toc td.p a'), function (a) {
+      var t = document.getElementById((a.getAttribute('href') || '').slice(1));
+      for (var k = 0; t && k < all.length; k++) if (all[k].contains(t)) { a.textContent = String(k + 1); break; }
+    });
+    var st = document.createElement('style'); st.textContent = '.toc td.p a::after{content:none!important}'; document.head.appendChild(st);
+  }
 
   function printHtml(model, katexCssText, noPrint) {
     var h = '', toc = [], id = 0;
@@ -15680,8 +15783,12 @@ function quizRetry213() {
         });
       });
     });
+    if (model.mindstekrav) {
+      h += '<div class="bilagsektion">' + head('h1', { c: 'kap', bilag: true }, model.mindstekrav.titel, true, 1) + model.mindstekrav.blocks.map(function (x, i) { return blockHtml(x, model.mindstekrav.blocks[i + 1]); }).join('') + '</div>';
+      toc[toc.length - 1].box = false;
+    }
     if (model.bilag) {
-      h += '<div class="bilagsektion">' + head('h1', { c: 'kap', bilag: true }, model.bilag.titel, true, 1) + model.bilag.blocks.map(function (x, i) { return blockHtml(x, model.bilag.blocks[i + 1]); }).join('') + '</div>';
+      h += '<div class="bilagsektion formsek">' + head('h1', { c: 'kap', bilag: true }, model.bilag.titel, true, 1) + model.bilag.blocks.map(function (x, i) { return blockHtml(x, model.bilag.blocks[i + 1]); }).join('') + '</div>';
       toc[toc.length - 1].box = false;
     }
     var tocH = '<div class="toc"><h2>Indhold</h2><table><tr><td></td><td></td><td class="sd p">Side</td></tr>' + toc.map(function (t) {
@@ -15690,7 +15797,7 @@ function quizRetry213() {
     var cover = '<div class="cover"><h1>' + hx(model.navn) + '</h1><div class="s1">' + hx(model.forl) + '&nbsp; · &nbsp;Opgavehæfte</div><div class="s2">HHX Matematik B</div><div class="navn"><div><b>Navn:</b> &nbsp;<span></span></div><div><b>Klasse:</b> &nbsp;<span style="width:3.5cm"></span></div></div></div>';
     return '<!DOCTYPE html><html lang="da"><head><meta charset="utf-8"><title>Opgavehæfte ' + hx(model.forl) + ' – ' + hx(model.navn) + '</title>' +
       '<style>' + (katexCssText || '') + '</style><style>' + PRINT_CSS + '</style>' +
-      '<script>var NOPRINT=' + (noPrint ? 'true' : 'false') + ';window.PagedConfig={auto:true,after:function(){window.__haefteDone=true;var b=document.createElement("button");b.className="bar";b.textContent="Udskriv / gem som PDF";b.onclick=function(){window.print()};document.body.appendChild(b);' +
+      '<script>var NOPRINT=' + (noPrint ? 'true' : 'false') + ';window.PagedConfig={auto:true,after:function(){if(' + (model.noter ? 'true' : 'false') + '){(' + notesLayout.toString() + ')()}window.__haefteDone=true;var b=document.createElement("button");b.className="bar";b.textContent="Udskriv / gem som PDF";b.onclick=function(){window.print()};document.body.appendChild(b);' +
       'if(!NOPRINT){setTimeout(function(){window.print()},400)}}};<\/script>' +
       '<script src="' + PAGED_URL + '"><\/script></head><body>' + cover + tocH + h + '</body></html>';
   }
@@ -15809,8 +15916,48 @@ function quizRetry213() {
 })();
 /* HAEFTE-JS-END */
 </script>
+<script type="text/markdown" data-mindstekrav="f3">
+# Mindstekrav
+
+**Opgave 1**
+En eksponentiel funktion har følgende forskrift:
+$f(x)=5\cdot 1{,}28^{x}$
+Hvad er funktionens begyndelsesværdi og vækstrate?
+
+! Begyndelsesværdi = ___ Vækstrate = ___ %
+
+**Opgave 2**
+Grafen for en eksponentiel funktion er tegnet i nedenstående koordinatsystem.
+Bestem hvilken af de 3 følgende forskrifter, der svarer til grafen.
+
+![Graf](data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0NDAiIGhlaWdodD0iMjUwIiB2aWV3Qm94PSIwIDAgNDQwIDI1MCIgZm9udC1mYW1pbHk9IkFyaWFsLHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTIiIGZpbGw9IiM0NDQiPjxyZWN0IHdpZHRoPSI0NDAiIGhlaWdodD0iMjUwIiBmaWxsPSIjZmZmIi8+PGxpbmUgeDE9IjUyIiB4Mj0iNDI0IiB5MT0iMjE2LjAiIHkyPSIyMTYuMCIgc3Ryb2tlPSIjZGRlMWU4Ii8+PHRleHQgeD0iNDQiIHk9IjIyMC4wIiB0ZXh0LWFuY2hvcj0iZW5kIj4wPC90ZXh0PjxsaW5lIHgxPSI1MiIgeDI9IjQyNCIgeTE9IjEyNC4yIiB5Mj0iMTI0LjIiIHN0cm9rZT0iI2RkZTFlOCIvPjx0ZXh0IHg9IjQ0IiB5PSIxMjguMiIgdGV4dC1hbmNob3I9ImVuZCI+NTwvdGV4dD48bGluZSB4MT0iNTIiIHgyPSI0MjQiIHkxPSIzMi40IiB5Mj0iMzIuNCIgc3Ryb2tlPSIjZGRlMWU4Ii8+PHRleHQgeD0iNDQiIHk9IjM2LjQiIHRleHQtYW5jaG9yPSJlbmQiPjEwPC90ZXh0PjxsaW5lIHkxPSIxNCIgeTI9IjIxNiIgeDE9IjgwLjYiIHgyPSI4MC42IiBzdHJva2U9IiNkZGUxZTgiLz48dGV4dCB4PSI4MC42IiB5PSIyMzQiIHRleHQtYW5jaG9yPSJtaWRkbGUiPi0yPC90ZXh0PjxsaW5lIHkxPSIxNCIgeTI9IjIxNiIgeDE9IjEzNy44IiB4Mj0iMTM3LjgiIHN0cm9rZT0iI2RkZTFlOCIvPjx0ZXh0IHg9IjEzNy44IiB5PSIyMzQiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjA8L3RleHQ+PGxpbmUgeTE9IjE0IiB5Mj0iMjE2IiB4MT0iMTk1LjEiIHgyPSIxOTUuMSIgc3Ryb2tlPSIjZGRlMWU4Ii8+PHRleHQgeD0iMTk1LjEiIHk9IjIzNCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+MjwvdGV4dD48bGluZSB5MT0iMTQiIHkyPSIyMTYiIHgxPSIyNTIuMyIgeDI9IjI1Mi4zIiBzdHJva2U9IiNkZGUxZTgiLz48dGV4dCB4PSIyNTIuMyIgeT0iMjM0IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj40PC90ZXh0PjxsaW5lIHkxPSIxNCIgeTI9IjIxNiIgeDE9IjMwOS41IiB4Mj0iMzA5LjUiIHN0cm9rZT0iI2RkZTFlOCIvPjx0ZXh0IHg9IjMwOS41IiB5PSIyMzQiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjY8L3RleHQ+PGxpbmUgeTE9IjE0IiB5Mj0iMjE2IiB4MT0iMzY2LjgiIHgyPSIzNjYuOCIgc3Ryb2tlPSIjZGRlMWU4Ii8+PHRleHQgeD0iMzY2LjgiIHk9IjIzNCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+ODwvdGV4dD48bGluZSB5MT0iMTQiIHkyPSIyMTYiIHgxPSI0MjQuMCIgeDI9IjQyNC4wIiBzdHJva2U9IiNkZGUxZTgiLz48dGV4dCB4PSI0MjQuMCIgeT0iMjM0IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj4xMDwvdGV4dD48bGluZSB4MT0iNTIiIHgyPSI0MjQiIHkxPSIyMTYuMCIgeTI9IjIxNi4wIiBzdHJva2U9IiM1NTUiIHN0cm9rZS13aWR0aD0iMS4zIi8+PGxpbmUgeDE9IjEzNy44IiB4Mj0iMTM3LjgiIHkxPSIxNCIgeTI9IjIxNiIgc3Ryb2tlPSIjNTU1IiBzdHJva2Utd2lkdGg9IjEuNiIvPjxwb2x5bGluZSBmaWxsPSJub25lIiBzdHJva2U9IiMxZjVmYTgiIHN0cm9rZS13aWR0aD0iMi40IiBwb2ludHM9IjUyLjAsMTcuNyA1My42LDIzLjYgNTUuMSwyOS40IDU2LjcsMzUuMCA1OC4yLDQwLjQgNTkuOCw0NS43IDYxLjMsNTAuOCA2Mi44LDU1LjcgNjQuNCw2MC42IDY1LjksNjUuMiA2Ny41LDY5LjcgNjkuMCw3NC4xIDcwLjYsNzguNCA3Mi4yLDgyLjUgNzMuNyw4Ni41IDc1LjIsOTAuNCA3Ni44LDk0LjIgNzguMyw5Ny44IDc5LjksMTAxLjQgODEuNSwxMDQuOCA4My4wLDEwOC4xIDg0LjUsMTExLjQgODYuMSwxMTQuNSA4Ny43LDExNy41IDg5LjIsMTIwLjUgOTAuOCwxMjMuNCA5Mi4zLDEyNi4xIDkzLjgsMTI4LjggOTUuNCwxMzEuNSA5Ny4wLDEzNC4wIDk4LjUsMTM2LjQgMTAwLjEsMTM4LjggMTAxLjYsMTQxLjEgMTAzLjIsMTQzLjQgMTA0LjcsMTQ1LjYgMTA2LjIsMTQ3LjcgMTA3LjgsMTQ5LjcgMTA5LjMsMTUxLjcgMTEwLjksMTUzLjYgMTEyLjQsMTU1LjUgMTE0LjAsMTU3LjMgMTE1LjYsMTU5LjEgMTE3LjEsMTYwLjggMTE4LjcsMTYyLjUgMTIwLjIsMTY0LjEgMTIxLjgsMTY1LjYgMTIzLjMsMTY3LjEgMTI0LjgsMTY4LjYgMTI2LjQsMTcwLjAgMTI4LjAsMTcxLjQgMTI5LjUsMTcyLjcgMTMxLjEsMTc0LjAgMTMyLjYsMTc1LjMgMTM0LjEsMTc2LjUgMTM1LjcsMTc3LjcgMTM3LjIsMTc4LjggMTM4LjgsMTgwLjAgMTQwLjMsMTgxLjAgMTQxLjksMTgyLjEgMTQzLjQsMTgzLjEgMTQ1LjAsMTg0LjEgMTQ2LjYsMTg1LjAgMTQ4LjEsMTg2LjAgMTQ5LjcsMTg2LjkgMTUxLjIsMTg3LjcgMTUyLjgsMTg4LjYgMTU0LjMsMTg5LjQgMTU1LjksMTkwLjIgMTU3LjQsMTkxLjAgMTU4LjksMTkxLjcgMTYwLjUsMTkyLjUgMTYyLjEsMTkzLjIgMTYzLjYsMTkzLjkgMTY1LjEsMTk0LjUgMTY2LjcsMTk1LjIgMTY4LjIsMTk1LjggMTY5LjgsMTk2LjQgMTcxLjQsMTk3LjAgMTcyLjksMTk3LjYgMTc0LjQsMTk4LjEgMTc2LjAsMTk4LjYgMTc3LjYsMTk5LjIgMTc5LjEsMTk5LjcgMTgwLjcsMjAwLjIgMTgyLjIsMjAwLjYgMTgzLjgsMjAxLjEgMTg1LjMsMjAxLjUgMTg2LjksMjAyLjAgMTg4LjQsMjAyLjQgMTkwLjAsMjAyLjggMTkxLjUsMjAzLjIgMTkzLjAsMjAzLjYgMTk0LjYsMjA0LjAgMTk2LjEsMjA0LjMgMTk3LjcsMjA0LjcgMTk5LjIsMjA1LjAgMjAwLjgsMjA1LjMgMjAyLjMsMjA1LjcgMjAzLjksMjA2LjAgMjA1LjQsMjA2LjMgMjA3LjAsMjA2LjYgMjA4LjYsMjA2LjggMjEwLjEsMjA3LjEgMjExLjYsMjA3LjQgMjEzLjIsMjA3LjYgMjE0LjgsMjA3LjkgMjE2LjMsMjA4LjEgMjE3LjksMjA4LjQgMjE5LjQsMjA4LjYgMjIwLjksMjA4LjggMjIyLjUsMjA5LjAgMjI0LjEsMjA5LjIgMjI1LjYsMjA5LjQgMjI3LjIsMjA5LjYgMjI4LjcsMjA5LjggMjMwLjIsMjEwLjAgMjMxLjgsMjEwLjIgMjMzLjQsMjEwLjQgMjM0LjksMjEwLjUgMjM2LjUsMjEwLjcgMjM4LjAsMjEwLjkgMjM5LjUsMjExLjAgMjQxLjEsMjExLjIgMjQyLjYsMjExLjMgMjQ0LjIsMjExLjUgMjQ1LjcsMjExLjYgMjQ3LjMsMjExLjcgMjQ4LjgsMjExLjkgMjUwLjQsMjEyLjAgMjUxLjksMjEyLjEgMjUzLjUsMjEyLjIgMjU1LjAsMjEyLjMgMjU2LjYsMjEyLjQgMjU4LjEsMjEyLjUgMjU5LjcsMjEyLjYgMjYxLjIsMjEyLjcgMjYyLjgsMjEyLjggMjY0LjQsMjEyLjkgMjY1LjksMjEzLjAgMjY3LjUsMjEzLjEgMjY5LjAsMjEzLjIgMjcwLjYsMjEzLjMgMjcyLjEsMjEzLjQgMjczLjYsMjEzLjUgMjc1LjIsMjEzLjUgMjc2LjgsMjEzLjYgMjc4LjMsMjEzLjcgMjc5LjksMjEzLjcgMjgxLjQsMjEzLjggMjgzLjAsMjEzLjkgMjg0LjUsMjEzLjkgMjg2LjAsMjE0LjAgMjg3LjYsMjE0LjEgMjg5LjEsMjE0LjEgMjkwLjcsMjE0LjIgMjkyLjIsMjE0LjIgMjkzLjgsMjE0LjMgMjk1LjQsMjE0LjMgMjk2LjksMjE0LjQgMjk4LjUsMjE0LjQgMzAwLjAsMjE0LjUgMzAxLjUsMjE0LjUgMzAzLjEsMjE0LjYgMzA0LjYsMjE0LjYgMzA2LjIsMjE0LjcgMzA3LjgsMjE0LjcgMzA5LjMsMjE0LjcgMzEwLjgsMjE0LjggMzEyLjQsMjE0LjggMzE0LjAsMjE0LjggMzE1LjUsMjE0LjkgMzE3LjAsMjE0LjkgMzE4LjYsMjE0LjkgMzIwLjEsMjE1LjAgMzIxLjcsMjE1LjAgMzIzLjIsMjE1LjAgMzI0LjgsMjE1LjEgMzI2LjQsMjE1LjEgMzI3LjksMjE1LjEgMzI5LjQsMjE1LjEgMzMxLjAsMjE1LjIgMzMyLjYsMjE1LjIgMzM0LjEsMjE1LjIgMzM1LjYsMjE1LjIgMzM3LjIsMjE1LjMgMzM4LjgsMjE1LjMgMzQwLjMsMjE1LjMgMzQxLjksMjE1LjMgMzQzLjQsMjE1LjQgMzQ1LjAsMjE1LjQgMzQ2LjUsMjE1LjQgMzQ4LjAsMjE1LjQgMzQ5LjYsMjE1LjQgMzUxLjIsMjE1LjQgMzUyLjcsMjE1LjUgMzU0LjIsMjE1LjUgMzU1LjgsMjE1LjUgMzU3LjMsMjE1LjUgMzU4LjksMjE1LjUgMzYwLjUsMjE1LjUgMzYyLjAsMjE1LjYgMzYzLjUsMjE1LjYgMzY1LjEsMjE1LjYgMzY2LjYsMjE1LjYgMzY4LjIsMjE1LjYgMzY5LjgsMjE1LjYgMzcxLjMsMjE1LjYgMzcyLjksMjE1LjYgMzc0LjQsMjE1LjYgMzc1LjksMjE1LjcgMzc3LjUsMjE1LjcgMzc5LjEsMjE1LjcgMzgwLjYsMjE1LjcgMzgyLjEsMjE1LjcgMzgzLjcsMjE1LjcgMzg1LjIsMjE1LjcgMzg2LjgsMjE1LjcgMzg4LjQsMjE1LjcgMzg5LjksMjE1LjcgMzkxLjUsMjE1LjcgMzkzLjAsMjE1LjggMzk0LjUsMjE1LjggMzk2LjEsMjE1LjggMzk3LjcsMjE1LjggMzk5LjIsMjE1LjggNDAwLjgsMjE1LjggNDAyLjMsMjE1LjggNDAzLjgsMjE1LjggNDA1LjQsMjE1LjggNDA3LjAsMjE1LjggNDA4LjUsMjE1LjggNDEwLjAsMjE1LjggNDExLjYsMjE1LjggNDEzLjEsMjE1LjggNDE0LjcsMjE1LjggNDE2LjIsMjE1LjggNDE3LjgsMjE1LjggNDE5LjQsMjE1LjkgNDIwLjksMjE1LjkgNDIyLjQsMjE1LjkgNDI0LjAsMjE1LjkiLz48L3N2Zz4=)
+
+☐ $f(x)=2\cdot 0{,}57^{x}$
+☐ $g(x)=2\cdot 1{,}1^{x}$
+☐ $h(x)=4\cdot 0{,}75^{x}$
+
+@side
+
+**Opgave 3**
+Grafen for en voksende eksponentiel funktion er tegnet i nedenstående koordinatsystem.
+Aflæs fordoblingskonstanten.
+
+![Graf](data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0NDAiIGhlaWdodD0iMjUwIiB2aWV3Qm94PSIwIDAgNDQwIDI1MCIgZm9udC1mYW1pbHk9IkFyaWFsLHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTIiIGZpbGw9IiM0NDQiPjxyZWN0IHdpZHRoPSI0NDAiIGhlaWdodD0iMjUwIiBmaWxsPSIjZmZmIi8+PGxpbmUgeDE9IjUyIiB4Mj0iNDI0IiB5MT0iMjE2LjAiIHkyPSIyMTYuMCIgc3Ryb2tlPSIjZGRlMWU4Ii8+PHRleHQgeD0iNDQiIHk9IjIyMC4wIiB0ZXh0LWFuY2hvcj0iZW5kIj4wPC90ZXh0PjxsaW5lIHgxPSI1MiIgeDI9IjQyNCIgeTE9IjE2NS41IiB5Mj0iMTY1LjUiIHN0cm9rZT0iI2RkZTFlOCIvPjx0ZXh0IHg9IjQ0IiB5PSIxNjkuNSIgdGV4dC1hbmNob3I9ImVuZCI+MjA8L3RleHQ+PGxpbmUgeDE9IjUyIiB4Mj0iNDI0IiB5MT0iMTE1LjAiIHkyPSIxMTUuMCIgc3Ryb2tlPSIjZGRlMWU4Ii8+PHRleHQgeD0iNDQiIHk9IjExOS4wIiB0ZXh0LWFuY2hvcj0iZW5kIj40MDwvdGV4dD48bGluZSB4MT0iNTIiIHgyPSI0MjQiIHkxPSI2NC41IiB5Mj0iNjQuNSIgc3Ryb2tlPSIjZGRlMWU4Ii8+PHRleHQgeD0iNDQiIHk9IjY4LjUiIHRleHQtYW5jaG9yPSJlbmQiPjYwPC90ZXh0PjxsaW5lIHgxPSI1MiIgeDI9IjQyNCIgeTE9IjE0LjAiIHkyPSIxNC4wIiBzdHJva2U9IiNkZGUxZTgiLz48dGV4dCB4PSI0NCIgeT0iMTguMCIgdGV4dC1hbmNob3I9ImVuZCI+ODA8L3RleHQ+PGxpbmUgeTE9IjE0IiB5Mj0iMjE2IiB4MT0iNTIuMCIgeDI9IjUyLjAiIHN0cm9rZT0iI2RkZTFlOCIvPjx0ZXh0IHg9IjUyLjAiIHk9IjIzNCIgdGV4dC1hbmNob3I9Im1pZGRsZSI+MDwvdGV4dD48bGluZSB5MT0iMTQiIHkyPSIyMTYiIHgxPSIxNDUuMCIgeDI9IjE0NS4wIiBzdHJva2U9IiNkZGUxZTgiLz48dGV4dCB4PSIxNDUuMCIgeT0iMjM0IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj41PC90ZXh0PjxsaW5lIHkxPSIxNCIgeTI9IjIxNiIgeDE9IjIzOC4wIiB4Mj0iMjM4LjAiIHN0cm9rZT0iI2RkZTFlOCIvPjx0ZXh0IHg9IjIzOC4wIiB5PSIyMzQiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjEwPC90ZXh0PjxsaW5lIHkxPSIxNCIgeTI9IjIxNiIgeDE9IjMzMS4wIiB4Mj0iMzMxLjAiIHN0cm9rZT0iI2RkZTFlOCIvPjx0ZXh0IHg9IjMzMS4wIiB5PSIyMzQiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjE1PC90ZXh0PjxsaW5lIHkxPSIxNCIgeTI9IjIxNiIgeDE9IjQyNC4wIiB4Mj0iNDI0LjAiIHN0cm9rZT0iI2RkZTFlOCIvPjx0ZXh0IHg9IjQyNC4wIiB5PSIyMzQiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjIwPC90ZXh0PjxsaW5lIHgxPSI1MiIgeDI9IjQyNCIgeTE9IjIxNi4wIiB5Mj0iMjE2LjAiIHN0cm9rZT0iIzU1NSIgc3Ryb2tlLXdpZHRoPSIxLjMiLz48bGluZSB4MT0iNTIiIHgyPSI1MiIgeTE9IjE0IiB5Mj0iMjE2IiBzdHJva2U9IiM1NTUiIHN0cm9rZS13aWR0aD0iMS4zIi8+PHBvbHlsaW5lIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzFmNWZhOCIgc3Ryb2tlLXdpZHRoPSIyLjQiIHBvaW50cz0iNTIuMCwyMDQuNiA1My41LDIwNC41IDU1LjEsMjA0LjQgNTYuNiwyMDQuMiA1OC4yLDIwNC4xIDU5LjgsMjA0LjAgNjEuMywyMDMuOCA2Mi45LDIwMy43IDY0LjQsMjAzLjUgNjYuMCwyMDMuNCA2Ny41LDIwMy4yIDY5LjAsMjAzLjEgNzAuNiwyMDIuOSA3Mi4yLDIwMi44IDczLjcsMjAyLjYgNzUuMiwyMDIuNSA3Ni44LDIwMi4zIDc4LjMsMjAyLjIgNzkuOSwyMDIuMCA4MS41LDIwMS44IDgzLjAsMjAxLjcgODQuNSwyMDEuNSA4Ni4xLDIwMS4zIDg3LjcsMjAxLjIgODkuMiwyMDEuMCA5MC44LDIwMC44IDkyLjMsMjAwLjcgOTMuOCwyMDAuNSA5NS40LDIwMC4zIDk2LjksMjAwLjEgOTguNSwxOTkuOSAxMDAuMSwxOTkuNyAxMDEuNiwxOTkuNiAxMDMuMiwxOTkuNCAxMDQuNywxOTkuMiAxMDYuMiwxOTkuMCAxMDcuOCwxOTguOCAxMDkuMywxOTguNiAxMTAuOSwxOTguNCAxMTIuNSwxOTguMiAxMTQuMCwxOTguMCAxMTUuNiwxOTcuOCAxMTcuMSwxOTcuNSAxMTguNywxOTcuMyAxMjAuMiwxOTcuMSAxMjEuOCwxOTYuOSAxMjMuMywxOTYuNyAxMjQuOCwxOTYuNCAxMjYuNCwxOTYuMiAxMjguMCwxOTYuMCAxMjkuNSwxOTUuOCAxMzEuMSwxOTUuNSAxMzIuNiwxOTUuMyAxMzQuMiwxOTUuMCAxMzUuNywxOTQuOCAxMzcuMiwxOTQuNiAxMzguOCwxOTQuMyAxNDAuMywxOTQuMCAxNDEuOSwxOTMuOCAxNDMuNCwxOTMuNSAxNDUuMCwxOTMuMyAxNDYuNiwxOTMuMCAxNDguMSwxOTIuNyAxNDkuNywxOTIuNSAxNTEuMiwxOTIuMiAxNTIuOCwxOTEuOSAxNTQuMywxOTEuNiAxNTUuOSwxOTEuNCAxNTcuNCwxOTEuMSAxNTguOSwxOTAuOCAxNjAuNSwxOTAuNSAxNjIuMSwxOTAuMiAxNjMuNiwxODkuOSAxNjUuMSwxODkuNiAxNjYuNywxODkuMyAxNjguMiwxODkuMCAxNjkuOCwxODguNyAxNzEuNCwxODguMyAxNzIuOSwxODguMCAxNzQuNCwxODcuNyAxNzYuMCwxODcuNCAxNzcuNiwxODcuMCAxNzkuMSwxODYuNyAxODAuNywxODYuNCAxODIuMiwxODYuMCAxODMuOCwxODUuNyAxODUuMywxODUuMyAxODYuOCwxODUuMCAxODguNCwxODQuNiAxOTAuMCwxODQuMiAxOTEuNSwxODMuOSAxOTMuMCwxODMuNSAxOTQuNiwxODMuMSAxOTYuMiwxODIuNyAxOTcuNywxODIuMyAxOTkuMiwxODIuMCAyMDAuOCwxODEuNiAyMDIuMywxODEuMiAyMDMuOSwxODAuOCAyMDUuNCwxODAuMyAyMDcuMCwxNzkuOSAyMDguNSwxNzkuNSAyMTAuMSwxNzkuMSAyMTEuNywxNzguNyAyMTMuMiwxNzguMiAyMTQuOCwxNzcuOCAyMTYuMywxNzcuMyAyMTcuOCwxNzYuOSAyMTkuNCwxNzYuNCAyMjEuMCwxNzYuMCAyMjIuNSwxNzUuNSAyMjQuMSwxNzUuMCAyMjUuNiwxNzQuNiAyMjcuMiwxNzQuMSAyMjguNywxNzMuNiAyMzAuMiwxNzMuMSAyMzEuOCwxNzIuNiAyMzMuMywxNzIuMSAyMzQuOSwxNzEuNiAyMzYuNCwxNzEuMSAyMzguMCwxNzAuNiAyMzkuNSwxNzAuMCAyNDEuMSwxNjkuNSAyNDIuNiwxNjguOSAyNDQuMiwxNjguNCAyNDUuNywxNjcuOCAyNDcuMywxNjcuMyAyNDguOCwxNjYuNyAyNTAuNCwxNjYuMSAyNTEuOSwxNjUuNiAyNTMuNSwxNjUuMCAyNTUuMCwxNjQuNCAyNTYuNiwxNjMuOCAyNTguMSwxNjMuMiAyNTkuNywxNjIuNiAyNjEuMiwxNjIuMCAyNjIuOCwxNjEuMyAyNjQuNCwxNjAuNyAyNjUuOSwxNjAuMCAyNjcuNSwxNTkuNCAyNjkuMCwxNTguNyAyNzAuNiwxNTguMSAyNzIuMSwxNTcuNCAyNzMuNiwxNTYuNyAyNzUuMiwxNTYuMCAyNzYuOCwxNTUuMyAyNzguMywxNTQuNiAyNzkuOSwxNTMuOSAyODEuNCwxNTMuMiAyODMuMCwxNTIuNSAyODQuNSwxNTEuNyAyODYuMCwxNTEuMCAyODcuNiwxNTAuMiAyODkuMSwxNDkuNSAyOTAuNywxNDguNyAyOTIuMiwxNDcuOSAyOTMuOCwxNDcuMSAyOTUuNCwxNDYuMyAyOTYuOSwxNDUuNSAyOTguNCwxNDQuNyAzMDAuMCwxNDMuOSAzMDEuNSwxNDMuMCAzMDMuMSwxNDIuMiAzMDQuNiwxNDEuMyAzMDYuMiwxNDAuNCAzMDcuOCwxMzkuNiAzMDkuMywxMzguNyAzMTAuOCwxMzcuOCAzMTIuNCwxMzYuOSAzMTQuMCwxMzUuOSAzMTUuNSwxMzUuMCAzMTcuMSwxMzQuMSAzMTguNiwxMzMuMSAzMjAuMSwxMzIuMiAzMjEuNywxMzEuMiAzMjMuMiwxMzAuMiAzMjQuOCwxMjkuMiAzMjYuNCwxMjguMiAzMjcuOSwxMjcuMiAzMjkuNCwxMjYuMSAzMzEuMCwxMjUuMSAzMzIuNiwxMjQuMCAzMzQuMSwxMjMuMCAzMzUuNiwxMjEuOSAzMzcuMiwxMjAuOCAzMzguOCwxMTkuNyAzNDAuMywxMTguNiAzNDEuOSwxMTcuNCAzNDMuNCwxMTYuMyAzNDQuOSwxMTUuMSAzNDYuNSwxMTQuMCAzNDguMCwxMTIuOCAzNDkuNiwxMTEuNiAzNTEuMSwxMTAuNCAzNTIuNywxMDkuMSAzNTQuMiwxMDcuOSAzNTUuOCwxMDYuNiAzNTcuNCwxMDUuNCAzNTguOSwxMDQuMSAzNjAuNCwxMDIuOCAzNjIuMCwxMDEuNSAzNjMuNiwxMDAuMSAzNjUuMSw5OC44IDM2Ni43LDk3LjQgMzY4LjIsOTYuMSAzNjkuOCw5NC43IDM3MS4zLDkzLjMgMzcyLjksOTEuOCAzNzQuNCw5MC40IDM3NS45LDg4LjkgMzc3LjUsODcuNCAzNzkuMSw4Ni4wIDM4MC42LDg0LjQgMzgyLjEsODIuOSAzODMuNyw4MS40IDM4NS4yLDc5LjggMzg2LjgsNzguMiAzODguMyw3Ni42IDM4OS45LDc1LjAgMzkxLjQsNzMuNCAzOTMuMCw3MS43IDM5NC42LDcwLjAgMzk2LjEsNjguMyAzOTcuNiw2Ni42IDM5OS4yLDY0LjkgNDAwLjgsNjMuMSA0MDIuMyw2MS4zIDQwMy45LDU5LjYgNDA1LjQsNTcuNyA0MDYuOSw1NS45IDQwOC41LDU0LjAgNDEwLjEsNTIuMiA0MTEuNiw1MC4yIDQxMy4yLDQ4LjMgNDE0LjcsNDYuNCA0MTYuMiw0NC40IDQxNy44LDQyLjQgNDE5LjQsNDAuNCA0MjAuOSwzOC40IDQyMi40LDM2LjMgNDI0LjAsMzQuMiIvPjxjaXJjbGUgY3g9IjE0NS4wIiBjeT0iMTkzLjMiIHI9IjQuNSIgZmlsbD0iI2MwMzkyYiIvPjwvc3ZnPg==)
+
+! Svar: $T_2$ = ___
+
+**Opgave 4**
+Lad $f(x)=12\cdot 0{,}77^{x}$ og $g(x)=10\cdot 1{,}1^{x}$.
+Hvilken af funktionerne er voksende, og hvilken er aftagende? Begrund dit svar.
+
+! Voksende: ___ Aftagende: ___
+! Begrundelse: ___
+
+</script>
 <script type="text/markdown" data-formelsamling="f3">
 # Bilag: Formelsamling
+
+@nummerer
 
 ### 3.3.1 Grundbegreber
 
@@ -15850,7 +15997,11 @@ function quizRetry213() {
 > Lemma 3342
 > $$x=10^{\log(x)}\qquad\text{for alle }x\in\mathbb{R}_{+}$$
 
-Tilsvarende for $\ln$: $x=\ln(e^{x})$ for alle $x\in\mathbb{R}$ og $x=e^{\ln(x)}$ for alle $x\in\mathbb{R}_{+}$.
+Tilsvarende for $\ln$:
+
+$$x=\ln(e^{x})\qquad\text{for alle }x\in\mathbb{R}$$
+
+$$x=e^{\ln(x)}\qquad\text{for alle }x\in\mathbb{R}_{+}$$
 
 > Sætning 3341 (Logaritmeregnereglerne for log)
 > Lad $a>0$, $b>0$ og $x\in\mathbb{R}$. Så gælder
@@ -15889,6 +16040,71 @@ Tilsvarende for $\ln$: $x=\ln(e^{x})$ for alle $x\in\mathbb{R}$ og $x=e^{\ln(x)}
 > $$a=\sqrt[T_2]{2}$$
 > For en aftagende eksponentiel funktion med halveringskonstant $T_{\frac{1}{2}}$ er
 > $$a=\sqrt[T_{\frac{1}{2}}]{\dfrac{1}{2}}$$
+
+</script>
+<script type="text/markdown" data-mindstekrav="f2">
+# Mindstekrav
+
+**Opgave 1**
+Nedenstående tabel viser fordelingen af "antal øjne" ved 99 kast med en terning.
+Lav et pindediagram over fordelingen ved at trække søjler op.
+
+| **Antal øjne** | **Hyppighed** | **Frekvens** |
+|---|---|---|
+| 1 | 19 | 0,19 |
+| 2 | 5 | 0,05 |
+| 3 | 20 | 0,2 |
+| 4 | 23 | 0,23 |
+| 5 | 20 | 0,2 |
+| 6 | 12 | 0,12 |
+| **I alt** | **99** | **1,00** |
+
+@grid 400 300
+
+@side
+
+**Opgave 2**
+Nedenstående tabel viser hyppighed og frekvens for 23 kast med en terning.
+Bestem typetal og gennemsnit.
+
+| **Antal øjne** | **Hyppighed** | **Frekvens** |
+|---|---|---|
+| 1 | 3 | 0,13 |
+| 2 | 7 | 0,3 |
+| 3 | 4 | 0,17 |
+| 4 | 5 | 0,22 |
+| 5 | 1 | 0,04 |
+| 6 | 3 | 0,13 |
+| **I alt** | **23** | **1,00** |
+
+! Typetal = ___ Gennemsnit = ___
+
+**Opgave 3**
+Nedenstående tabel viser fordelingen af karakterer til en eksamen for 26 elever.
+Beregn frekvenserne og de summerede frekvenser.
+
+| **Karakter** | **Hyppighed** | **Frekvens** | **Summeret frekvens** |
+|---|---|---|---|
+| -3 | 0 |  |  |
+| 00 | 1 |  |  |
+| 02 | 3 |  |  |
+| 4 | 4 |  |  |
+| 7 | 10 |  |  |
+| 10 | 6 |  |  |
+| 12 | 2 |  |  |
+| **I alt** | **26** | **1,00** |  |
+
+! Svar: ___
+
+@side
+
+**Opgave 4**
+Nedenstående graf viser aldersfordelingen af dagpengemodtagere i Danmark.
+Aflæs kvartilsættet ud fra figuren og fortolk dette.
+
+![Sumkurve](data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0ODAiIGhlaWdodD0iMjcwIiB2aWV3Qm94PSIwIDAgNDgwIDI3MCIgZm9udC1mYW1pbHk9IkFyaWFsLHNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTIiIGZpbGw9IiMzMzMiPjxyZWN0IHdpZHRoPSI0ODAiIGhlaWdodD0iMjcwIiBmaWxsPSIjZmZmIi8+PGxpbmUgeDE9IjYyIiB4Mj0iNDY0IiB5MT0iMjE4LjAiIHkyPSIyMTguMCIgc3Ryb2tlPSIjZGRlMWU4Ii8+PHRleHQgeD0iNTQiIHk9IjIyMi4wIiB0ZXh0LWFuY2hvcj0iZW5kIj4wPC90ZXh0PjxsaW5lIHgxPSI2MiIgeDI9IjQ2NCIgeTE9IjE5Ny42IiB5Mj0iMTk3LjYiIHN0cm9rZT0iI2RkZTFlOCIvPjx0ZXh0IHg9IjU0IiB5PSIyMDEuNiIgdGV4dC1hbmNob3I9ImVuZCI+MTA8L3RleHQ+PGxpbmUgeDE9IjYyIiB4Mj0iNDY0IiB5MT0iMTc3LjIiIHkyPSIxNzcuMiIgc3Ryb2tlPSIjZGRlMWU4Ii8+PHRleHQgeD0iNTQiIHk9IjE4MS4yIiB0ZXh0LWFuY2hvcj0iZW5kIj4yMDwvdGV4dD48bGluZSB4MT0iNjIiIHgyPSI0NjQiIHkxPSIxNTYuOCIgeTI9IjE1Ni44IiBzdHJva2U9IiNkZGUxZTgiLz48dGV4dCB4PSI1NCIgeT0iMTYwLjgiIHRleHQtYW5jaG9yPSJlbmQiPjMwPC90ZXh0PjxsaW5lIHgxPSI2MiIgeDI9IjQ2NCIgeTE9IjEzNi40IiB5Mj0iMTM2LjQiIHN0cm9rZT0iI2RkZTFlOCIvPjx0ZXh0IHg9IjU0IiB5PSIxNDAuNCIgdGV4dC1hbmNob3I9ImVuZCI+NDA8L3RleHQ+PGxpbmUgeDE9IjYyIiB4Mj0iNDY0IiB5MT0iMTE2LjAiIHkyPSIxMTYuMCIgc3Ryb2tlPSIjZGRlMWU4Ii8+PHRleHQgeD0iNTQiIHk9IjEyMC4wIiB0ZXh0LWFuY2hvcj0iZW5kIj41MDwvdGV4dD48bGluZSB4MT0iNjIiIHgyPSI0NjQiIHkxPSI5NS42IiB5Mj0iOTUuNiIgc3Ryb2tlPSIjZGRlMWU4Ii8+PHRleHQgeD0iNTQiIHk9Ijk5LjYiIHRleHQtYW5jaG9yPSJlbmQiPjYwPC90ZXh0PjxsaW5lIHgxPSI2MiIgeDI9IjQ2NCIgeTE9Ijc1LjIiIHkyPSI3NS4yIiBzdHJva2U9IiNkZGUxZTgiLz48dGV4dCB4PSI1NCIgeT0iNzkuMiIgdGV4dC1hbmNob3I9ImVuZCI+NzA8L3RleHQ+PGxpbmUgeDE9IjYyIiB4Mj0iNDY0IiB5MT0iNTQuOCIgeTI9IjU0LjgiIHN0cm9rZT0iI2RkZTFlOCIvPjx0ZXh0IHg9IjU0IiB5PSI1OC44IiB0ZXh0LWFuY2hvcj0iZW5kIj44MDwvdGV4dD48bGluZSB4MT0iNjIiIHgyPSI0NjQiIHkxPSIzNC40IiB5Mj0iMzQuNCIgc3Ryb2tlPSIjZGRlMWU4Ii8+PHRleHQgeD0iNTQiIHk9IjM4LjQiIHRleHQtYW5jaG9yPSJlbmQiPjkwPC90ZXh0PjxsaW5lIHgxPSI2MiIgeDI9IjQ2NCIgeTE9IjE0LjAiIHkyPSIxNC4wIiBzdHJva2U9IiNkZGUxZTgiLz48dGV4dCB4PSI1NCIgeT0iMTguMCIgdGV4dC1hbmNob3I9ImVuZCI+MTAwPC90ZXh0PjxsaW5lIHkxPSIxNCIgeTI9IjIxOCIgeDE9IjYyLjAiIHgyPSI2Mi4wIiBzdHJva2U9IiNkZGUxZTgiLz48dGV4dCB4PSI2Mi4wIiB5PSIyMzYiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjEwPC90ZXh0PjxsaW5lIHkxPSIxNCIgeTI9IjIxOCIgeDE9IjE0Mi40IiB4Mj0iMTQyLjQiIHN0cm9rZT0iI2RkZTFlOCIvPjx0ZXh0IHg9IjE0Mi40IiB5PSIyMzYiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjIwPC90ZXh0PjxsaW5lIHkxPSIxNCIgeTI9IjIxOCIgeDE9IjIyMi44IiB4Mj0iMjIyLjgiIHN0cm9rZT0iI2RkZTFlOCIvPjx0ZXh0IHg9IjIyMi44IiB5PSIyMzYiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjMwPC90ZXh0PjxsaW5lIHkxPSIxNCIgeTI9IjIxOCIgeDE9IjMwMy4yIiB4Mj0iMzAzLjIiIHN0cm9rZT0iI2RkZTFlOCIvPjx0ZXh0IHg9IjMwMy4yIiB5PSIyMzYiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjQwPC90ZXh0PjxsaW5lIHkxPSIxNCIgeTI9IjIxOCIgeDE9IjM4My42IiB4Mj0iMzgzLjYiIHN0cm9rZT0iI2RkZTFlOCIvPjx0ZXh0IHg9IjM4My42IiB5PSIyMzYiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjUwPC90ZXh0PjxsaW5lIHkxPSIxNCIgeTI9IjIxOCIgeDE9IjQ2NC4wIiB4Mj0iNDY0LjAiIHN0cm9rZT0iI2RkZTFlOCIvPjx0ZXh0IHg9IjQ2NC4wIiB5PSIyMzYiIHRleHQtYW5jaG9yPSJtaWRkbGUiPjYwPC90ZXh0PjxwYXRoIGQ9Ik02MiAxNFYyMThINDY0IiBmaWxsPSJub25lIiBzdHJva2U9IiM1NTUiIHN0cm9rZS13aWR0aD0iMS4zIi8+PHBvbHlsaW5lIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzFmNWZhOCIgc3Ryb2tlLXdpZHRoPSIyLjIiIHBvaW50cz0iNjIuMCwyMDkuOCAxNDIuNCwxODEuMyAxODIuNiwxNTIuNyAyMjIuOCwxMDcuOCAyNjMuMCw3NS4yIDMwMy4yLDQyLjYgMzgzLjYsMTguMSA0NjQuMCwxNC4wIi8+PGNpcmNsZSBjeD0iNjIuMCIgY3k9IjIwOS44IiByPSIzLjYiIGZpbGw9IiMxZjVmYTgiLz48Y2lyY2xlIGN4PSIxNDIuNCIgY3k9IjE4MS4zIiByPSIzLjYiIGZpbGw9IiMxZjVmYTgiLz48Y2lyY2xlIGN4PSIxODIuNiIgY3k9IjE1Mi43IiByPSIzLjYiIGZpbGw9IiMxZjVmYTgiLz48Y2lyY2xlIGN4PSIyMjIuOCIgY3k9IjEwNy44IiByPSIzLjYiIGZpbGw9IiMxZjVmYTgiLz48Y2lyY2xlIGN4PSIyNjMuMCIgY3k9Ijc1LjIiIHI9IjMuNiIgZmlsbD0iIzFmNWZhOCIvPjxjaXJjbGUgY3g9IjMwMy4yIiBjeT0iNDIuNiIgcj0iMy42IiBmaWxsPSIjMWY1ZmE4Ii8+PGNpcmNsZSBjeD0iMzgzLjYiIGN5PSIxOC4xIiByPSIzLjYiIGZpbGw9IiMxZjVmYTgiLz48Y2lyY2xlIGN4PSI0NjQuMCIgY3k9IjE0LjAiIHI9IjMuNiIgZmlsbD0iIzFmNWZhOCIvPjx0ZXh0IHg9IjI2My4wIiB5PSIyNjAiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZvbnQtc2l6ZT0iMTMiPkFsZGVyPC90ZXh0Pjx0ZXh0IHRyYW5zZm9ybT0idHJhbnNsYXRlKDE0IDExNi4wKSByb3RhdGUoLTkwKSIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZm9udC1zaXplPSIxMyI+U3VtbWVyZXQgZnJla3ZlbnMgaSAlPC90ZXh0Pjwvc3ZnPg==)
+
+! $Q_1$ = ___ $m$ = ___ $Q_3$ = ___
 
 </script>
 <script type="text/markdown" data-formelsamling="f2">
