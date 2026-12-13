@@ -1296,7 +1296,8 @@ function renderCatalogItemBodyHtml(nr, niveau, item, itemIdx){
     body = item.felter.map(function(f, i){
       var wide = (f.svartype === 'koordinat' || f.svartype === 'funktion' || f.svartype === 'tekst') ? 'width:200px' : 'width:120px';
       return '<div style="margin-bottom:8px"><label style="font-size:0.83rem;display:block;margin-bottom:3px">' + escHtml(f.label) + '</label>' +
-        '<input class="ow-input" id="ow-' + idBase + '-a' + i + '" type="text" style="' + wide + '"' + (f.hint ? ' placeholder="' + escAttr(f.hint) + '"' : '') + '></div>';
+        '<input class="ow-input" id="ow-' + idBase + '-a' + i + '" type="text" style="' + wide + '"' + (f.hint ? ' placeholder="' + escAttr(f.hint) + '"' : '') + '>' +
+        (f.enhed ? '<span class="ow-unit" style="margin-left:8px;font-size:0.83rem;color:#6b7280">' + escHtml(f.enhed) + '</span>' : '') + '</div>';
     }).join('');
   } else if (item.type === 'tabel'){
     var headRow = '<tr>' + item.kolonner.map(function(k){
@@ -1556,7 +1557,9 @@ function parseTalsvarItem(itemEl, idBase, titel, instruktion, billede, fnBody){
     var labelEl = inp.previousElementSibling;
     var label = labelEl ? labelEl.textContent : '';
     var hint = inp.getAttribute('placeholder') || '';
-    var felt = { label: label, hint: hint, svartype: 'tal', svar: 0, tolerance: 0.05 };
+    var uEl = inp.nextElementSibling;
+    var enhed = (uEl && uEl.classList && uEl.classList.contains('ow-unit')) ? uEl.textContent : '';
+    var felt = { label: label, hint: hint, enhed: enhed, svartype: 'tal', svar: 0, tolerance: 0.05 };
 
     var reNum = new RegExp('checkSingleNumericField\\(\\s*[\'"]' + escRe(id) + '[\'"]\\s*,\\s*(-?[\\d.]+)\\s*,\\s*([\\d.]+)\\s*\\)');
     var reKoord = new RegExp('checkKoordinatField\\(\\s*[\'"]' + escRe(id) + '[\'"]\\s*,\\s*"((?:[^"\\\\]|\\\\.)*)"\\s*,\\s*([\\d.]+)\\s*\\)');
@@ -4685,7 +4688,7 @@ return { parseSite: parseSite, extractEmneDataBlock: extractEmneDataBlock,
       '<button class="btn-cancel" onclick="ScaffoldUI.renderOpgaverTab()">Annullér</button></div></div>';
   }
   function talsvarSvartypeSelect(i, current){
-    return '<select id="of-ftype-' + i + '" onchange="ScaffoldUI.tolvisning(' + i + ')" style="flex:0 0 150px">' +
+    return '<select id="of-ftype-' + i + '" onchange="ScaffoldUI.tolvisning(' + attrArg(i) + ')" style="flex:0 0 150px">' +
       Object.keys(SVARTYPE_META).map(function(t){
         return '<option value="' + t + '"' + (current === t ? ' selected' : '') + '>' + SVARTYPE_META[t].label + '</option>';
       }).join('') + '</select>';
@@ -4698,6 +4701,7 @@ return { parseSite: parseSite, extractEmneDataBlock: extractEmneDataBlock,
       talsvarSvartypeSelect(i, svartype) +
       '<div class="field" style="flex:0 0 130px"><input id="of-fsvar-' + i + '" placeholder="Korrekt svar (' + meta.placeholder + ')" value="' + Scaffold.escAttr(f.svar !== undefined ? String(f.svar) : '') + '"></div>' +
       '<div class="field" style="flex:0 0 90px" id="of-ftol-wrap-' + i + '"' + (meta.tol ? '' : ' style="display:none"') + '><input id="of-ftol-' + i + '" placeholder="tolerance" value="' + (f.tolerance !== undefined ? f.tolerance : '0.05') + '"></div>' +
+      '<div class="field" style="flex:0 0 90px"><input id="of-fenhed-' + i + '" placeholder="Enhed (fx kr.)" value="' + Scaffold.escAttr(f.enhed || '') + '"></div>' +
       '<div class="field" style="flex:1 1 140px"><input id="of-fhint-' + i + '" placeholder="Hint til eleven (valgfri, vises som svag grå tekst i feltet — afslør ikke svaret)" value="' + Scaffold.escAttr(f.hint || '') + '"></div>' +
       '<button type="button" class="btn-sm danger" style="align-self:flex-start;margin-top:4px" onclick="document.getElementById(\'of-felt-' + i + '\').remove()">✕</button></div>';
   }
@@ -4725,15 +4729,17 @@ return { parseSite: parseSite, extractEmneDataBlock: extractEmneDataBlock,
       var svartype = document.getElementById('of-ftype-' + fidx).value;
       var svarRaw = document.getElementById('of-fsvar-' + fidx).value.trim();
       var hint = document.getElementById('of-fhint-' + fidx).value.trim();
+      var enhedEl = document.getElementById('of-fenhed-' + fidx);
+      var enhed = enhedEl ? enhedEl.value.trim() : '';
       var tolEl = document.getElementById('of-ftol-' + fidx);
       var tolerance = tolEl ? (parseFloat(tolEl.value.replace(',', '.')) || 0.05) : undefined;
       if (!label || !svarRaw) return;
       if (svartype === 'tal'){
         var num = parseFloat(svarRaw.replace(',', '.'));
         if (isNaN(num)) return;
-        felter.push({ label: label, svar: num, svartype: 'tal', tolerance: tolerance, hint: hint });
+        felter.push({ label: label, svar: num, svartype: 'tal', tolerance: tolerance, hint: hint, enhed: enhed });
       } else {
-        felter.push({ label: label, svar: svarRaw, svartype: svartype, tolerance: tolerance, hint: hint });
+        felter.push({ label: label, svar: svarRaw, svartype: svartype, tolerance: tolerance, hint: hint, enhed: enhed });
       }
     });
     if (!titel || !felter.length){ alert('Udfyld titel og mindst ét gyldigt svarfelt (label + svar).'); return; }
